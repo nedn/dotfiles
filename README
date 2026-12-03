@@ -21,6 +21,10 @@ Layout
       run_onchange_after_40-install-docker             if docker = true (Linux)
       run_onchange_after_50-install-tailscale          if tailscale = true
       run_onchange_after_fix-terminal-paste            bracketed-paste fix
+    dot_agents/           -> ~/.agents/ (shared rules for AI coding harnesses)
+    dot_{claude,codex,gemini}/
+                          -> symlink CLAUDE.md, AGENTS.md, GEMINI.md to
+                             ~/.agents/agents.md
     dot_bashrc            -> ~/.bashrc  (dot_ = leading ".")
     create_dot_bash_exports -> ~/.bash_exports, only created if missing
                              (put machine-local exports/secrets here)
