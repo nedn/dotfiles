@@ -34,6 +34,10 @@ Layout
     dot_config/kitty/     -> ~/.config/kitty/kitty.conf (only if kitty exists)
     dot_local/bin/        -> ~/.local/bin (runwlog, ...)
   .gitconfig            base git config consumed by update_gitconfig.py
+  setup_linux_recovery.sh
+                        optional, run by hand on Linux (sudo): auto-reboot
+                        sysctls, hardware watchdog, kdump-tools, rasdaemon,
+                        optional GRUB kernel pin & fwupdmgr updates
   install_agents_jails.py  optional, run by hand: sandbox AI agent configs
 
 First-time setup on a new machine
