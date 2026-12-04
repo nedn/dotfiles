@@ -36,8 +36,9 @@ Layout
   .gitconfig            base git config consumed by update_gitconfig.py
   setup_linux_recovery.sh
                         optional, run by hand on Linux (sudo): auto-reboot
-                        sysctls, hardware watchdog, kdump-tools, rasdaemon,
-                        optional GRUB kernel pin & fwupdmgr updates
+                        sysctls, hardware watchdog auto-detect & countdown
+                        verification, kdump-tools, rasdaemon, optional C-state /
+                        Wi-Fi powersave mitigations, GRUB kernel pin & fwupd
   install_agents_jails.py  optional, run by hand: sandbox AI agent configs
 
 First-time setup on a new machine
