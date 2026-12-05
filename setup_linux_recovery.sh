@@ -481,9 +481,11 @@ if [[ "$RUN_FWUPD" == true ]]; then
   echo "==> Refreshing and applying LVFS firmware updates (fwupdmgr)"
   fwupdmgr refresh --force || true
   fwupdmgr update || true
-  echo "    Note: If Lenovo BIOS/EC capsule updates report 'error-unsuccessful' after reboot,"
-  echo "    check BIOS Setup -> Security -> UEFI BIOS Update Option -> Windows UEFI Firmware Update,"
-  echo "    or flash via Lenovo's bootable USB BIOS updater."
+  echo "    Note: If Lenovo BIOS/EC capsule updates silently fail after reboot:"
+  echo "      1) In BIOS Setup (F1) -> Security, enable 'Windows UEFI Firmware Update'"
+  echo "      2) On ThinkStations, try adding '[uefi_capsule]\\nDisableCapsuleUpdateOnDisk=true'"
+  echo "         to /etc/fwupd/fwupd.conf, restart fwupd, and re-run 'sudo fwupdmgr update'"
+  echo "      3) Or flash directly via Lenovo's FAT32 USB Drive BIOS package."
 fi
 
 echo ""
