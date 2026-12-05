@@ -1,0 +1,180 @@
+#!/bin/bash
+# tailscale-watchdog: keep Tailscale (and Tailscale SSH) reachable on a machine
+# that can only be administered remotely.
+#
+# Run every 15 minutes by tailscale-watchdog.timer. Escalates one step per
+# consecutive unhealthy run:
+#   1st run: wait RECHECK_DELAY s and check again (ignores short blips),
+#            then restart tailscaled
+#   2nd run: restart NetworkManager, then tailscaled
+#   3rd run and later: reboot (rate limited, see reboot_allowed)
+#
+# Disable temporarily with:  sudo touch /etc/tailscale-watchdog.disable
+# Logs:                      journalctl -t tailscale-watchdog
+
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+RECHECK_DELAY=${RECHECK_DELAY:-60}
+# Reboot backoff: the 2nd reboot within 24h needs 1h since the last one,
+# any further one needs 6h. Stops a long ISP outage from causing a reboot loop.
+SECOND_REBOOT_GAP=3600
+LATER_REBOOT_GAP=21600
+
+RUN_DIR=${RUN_DIR:-/run/tailscale-watchdog}       # cleared on every boot
+STATE_DIR=${STATE_DIR:-/var/lib/tailscale-watchdog} # survives reboots
+DISABLE_FILE=${DISABLE_FILE:-/etc/tailscale-watchdog.disable}
+DRY_RUN=${DRY_RUN:-0}
+
+log() {
+    if [ "$DRY_RUN" = 1 ]; then echo "[dry-run] $*" >&2; else logger -t tailscale-watchdog -- "$*"; fi
+}
+
+act() { # run a repair command, or just print it in dry-run mode
+    if [ "$DRY_RUN" = 1 ]; then echo "[dry-run] would run: $*"; else "$@"; fi
+}
+
+uptime_s() { cut -d. -f1 /proc/uptime; }
+
+# Prints the reason and returns 1 when unhealthy. Returns 2 when the state
+# needs a human (logged out / needs approval): no restart or reboot can fix it.
+check() {
+    if ! systemctl is-active --quiet tailscaled; then
+        echo "tailscaled service is not active"; return 1
+    fi
+    local json state online ips
+    if ! json=$(timeout 15 tailscale status --json --peers=false 2>/dev/null); then
+        echo "tailscaled did not answer on its local API"; return 1
+    fi
+    state=$(jq -r '.BackendState // "unknown"' <<<"$json" 2>/dev/null)
+    case "$state" in
+        Running) ;;
+        NeedsLogin | NeedsMachineAuth)
+            echo "backend state is $state: needs a manual login/approval"; return 2 ;;
+        Stopped)
+            # Tailscale is the only way in, so "down" is never intended here.
+            log "backend is Stopped; running 'tailscale up'"
+            act timeout 30 tailscale up >/dev/null 2>&1
+            echo "backend state was Stopped"; return 1 ;;
+        *)
+            echo "backend state is $state"; return 1 ;;
+    esac
+    online=$(jq -r '.Self.Online // false' <<<"$json")
+    ips=$(jq -r '.Self.TailscaleIPs // [] | length' <<<"$json")
+    if [ "$ips" = 0 ] || ! ip -o addr show dev tailscale0 2>/dev/null | grep -q 'inet '; then
+        echo "tailscale0 has no address"; return 1
+    fi
+    if [ "$online" != true ]; then
+        echo "node is offline (no connection to the Tailscale control plane)"; return 1
+    fi
+    # Tailscale SSH is served by tailscaled itself; make sure it stays enabled.
+    if timeout 10 tailscale debug prefs 2>/dev/null | grep -q '"RunSSH": false'; then
+        log "Tailscale SSH was disabled; re-enabling it"
+        act timeout 30 tailscale set --ssh >/dev/null 2>&1
+    fi
+    return 0
+}
+
+internet_note() {
+    if timeout 8 curl -fsS -o /dev/null --max-time 6 https://controlplane.tailscale.com/health 2>/dev/null ||
+        ping -c1 -W3 1.1.1.1 >/dev/null 2>&1; then
+        echo "internet reachable"
+    else
+        echo "internet unreachable"
+    fi
+}
+
+reboot_allowed() {
+    local now last=0 recent=0 t gap
+    now=$(date +%s)
+    if [ -f "$STATE_DIR/reboots" ]; then
+        while read -r t _; do
+            case "$t" in '' | *[!0-9]*) continue ;; esac
+            # Ignore timestamps from the future (clock was wrong at the time).
+            [ "$t" -gt "$now" ] && continue
+            [ "$t" -gt "$last" ] && last=$t
+            [ $((now - t)) -lt 86400 ] && recent=$((recent + 1))
+        done <"$STATE_DIR/reboots"
+    fi
+    case "$recent" in
+        0) return 0 ;;
+        1) gap=$SECOND_REBOOT_GAP ;;
+        *) gap=$LATER_REBOOT_GAP ;;
+    esac
+    [ $((now - last)) -ge "$gap" ]
+}
+
+once() { # once <step>: true only the first time a step is reached in this outage
+    [ -e "$RUN_DIR/did-$1" ] && return 1
+    : >"$RUN_DIR/did-$1"
+}
+
+clear_outage() { rm -f "$RUN_DIR"/first-fail "$RUN_DIR"/fail-count "$RUN_DIR"/did-*; }
+
+main() {
+    mkdir -p "$RUN_DIR" "$STATE_DIR" || exit 1
+    if [ -e "$DISABLE_FILE" ]; then
+        clear_outage
+        exit 0
+    fi
+
+    local reason rc now first down count
+    reason=$(check)
+    rc=$?
+    if [ "$rc" = 1 ] && [ ! -e "$RUN_DIR/fail-count" ]; then
+        # New problem: give a short blip the chance to clear before acting.
+        sleep "$RECHECK_DELAY"
+        reason=$(check)
+        rc=$?
+    fi
+    now=$(uptime_s)
+
+    if [ "$rc" = 0 ]; then
+        if [ -e "$RUN_DIR/first-fail" ]; then
+            first=$(cat "$RUN_DIR/first-fail")
+            log "recovered after about $((now - first))s"
+        fi
+        clear_outage
+        [ "$DRY_RUN" = 1 ] && echo "[dry-run] healthy"
+        exit 0
+    fi
+
+    if [ "$rc" = 2 ]; then
+        once manual && log "$reason; not restarting or rebooting"
+        rm -f "$RUN_DIR/first-fail" "$RUN_DIR/fail-count"
+        exit 0
+    fi
+
+    [ -e "$RUN_DIR/first-fail" ] || echo "$now" >"$RUN_DIR/first-fail"
+    first=$(cat "$RUN_DIR/first-fail")
+    down=$((now - first))
+    count=$(($(cat "$RUN_DIR/fail-count" 2>/dev/null || echo 0) + 1))
+    echo "$count" >"$RUN_DIR/fail-count"
+
+    case "$count" in
+        1)
+            log "unhealthy: $reason ($(internet_note)); restarting tailscaled"
+            act systemctl restart tailscaled
+            ;;
+        2)
+            log "still unhealthy after ${down}s: $reason ($(internet_note)); restarting NetworkManager and tailscaled"
+            act systemctl restart NetworkManager
+            sleep 10
+            act systemctl restart tailscaled
+            ;;
+        *)
+            if reboot_allowed; then
+                log "still unhealthy after ${down}s: $reason ($(internet_note)); REBOOTING"
+                [ "$DRY_RUN" = 1 ] || echo "$(date +%s) $(date -Is) $reason" >>"$STATE_DIR/reboots"
+                sync
+                act systemctl reboot
+            else
+                once reboot-held && log "still unhealthy after ${down}s: $reason; reboot held back by rate limit"
+                act systemctl restart tailscaled # keep trying the cheap fix
+            fi
+            ;;
+    esac
+    exit 0
+}
+
+main "$@"

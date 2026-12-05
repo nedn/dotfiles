@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Tailscale watchdog every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

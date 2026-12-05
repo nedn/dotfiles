@@ -1,0 +1,8 @@
+[Unit]
+Description=Check Tailscale connectivity and repair it (restart, then reboot)
+After=tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tailscale-watchdog
+TimeoutStartSec=180

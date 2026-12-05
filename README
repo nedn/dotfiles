@@ -39,6 +39,14 @@ Layout
                         sysctls, hardware watchdog auto-detect & countdown
                         verification, kdump-tools, rasdaemon, optional C-state /
                         Wi-Fi powersave mitigations, GRUB kernel pin & fwupd
+  tailscale-watchdog/   optional, run by hand on Linux for machines reachable
+                        only over Tailscale SSH (sudo ./tailscale-watchdog/install.sh):
+                        a systemd timer checks Tailscale every 15 minutes and
+                        escalates one step per unhealthy run: restart
+                        tailscaled, restart NetworkManager, then reboot (rate
+                        limited). Needs jq and curl. Pause with
+                        `sudo touch /etc/tailscale-watchdog.disable`; logs in
+                        `journalctl -t tailscale-watchdog`
   install_agents_jails.py  optional, run by hand: sandbox AI agent configs
 
 First-time setup on a new machine
